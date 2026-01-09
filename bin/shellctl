@@ -1,0 +1,585 @@
+#!/bin/bash
+# ============================================
+# shellctl - Shulker Shell Framework CLI
+# A single tool to manage your entire shell environment.
+# ============================================
+#
+# Shulker Shell is a modular framework for Arch Linux + Hyprland.
+# Think of it as a container for your configs - organized, recoverable, hackable.
+
+# Exit on error in critical sections, but handle errors gracefully
+# We don't use set -e globally to allow proper error handling
+
+# ============================================
+# PATH RESOLUTION (NO HARDCODED PATHS)
+# ============================================
+
+# Resolve SHULKER_ROOT from script location
+SCRIPT_PATH="$(realpath "$0")"
+SHULKER_ROOT="$(dirname "$(dirname "$SCRIPT_PATH")")"
+
+REGISTRY_FILE="$HOME/.config/shell/apps.conf"
+DEFAULT_REGISTRY="$SHULKER_ROOT/core/registry/apps.conf"
+SNAPSHOTS_DIR="$SHULKER_ROOT/core/state/snapshots"
+CONFIG_DIR="$HOME/.config"
+
+# Export for child scripts
+export SHULKER_ROOT
+
+# ============================================
+# UTILITIES
+# ============================================
+
+ensure_registry() {
+    if [ ! -f "$REGISTRY_FILE" ]; then
+        mkdir -p "$(dirname "$REGISTRY_FILE")"
+        if [ -f "$DEFAULT_REGISTRY" ]; then
+            cp "$DEFAULT_REGISTRY" "$REGISTRY_FILE"
+        else
+            touch "$REGISTRY_FILE"
+        fi
+    fi
+}
+
+get_registry_val() {
+    local key="$1"
+    local default="$2"
+    local val=""
+    
+    if [ -f "$REGISTRY_FILE" ]; then
+        val=$(grep "^${key}=" "$REGISTRY_FILE" 2>/dev/null | cut -d'=' -f2- | head -1)
+    fi
+    
+    if [ -z "$val" ] && [ -f "$DEFAULT_REGISTRY" ]; then
+        val=$(grep "^${key}=" "$DEFAULT_REGISTRY" 2>/dev/null | cut -d'=' -f2- | head -1)
+    fi
+    
+    echo "${val:-$default}"
+}
+
+# ============================================
+# DOCTOR (Enhanced)
+# ============================================
+
+cmd_doctor() {
+    echo "🩺 Shulker Shell Health Check"
+    echo "============================================"
+    echo "Framework: $SHULKER_ROOT"
+    echo ""
+    
+    local warnings=0
+    local errors=0
+    
+    check_bin() {
+        if command -v "$1" >/dev/null 2>&1; then
+            echo "  [OK]   $1"
+        else
+            echo "  [FAIL] $1 - MISSING"
+            errors=$((errors + 1))
+        fi
+    }
+    
+    check_symlink() {
+        local name="$1"
+        local path="$CONFIG_DIR/$name"
+        if [ -L "$path" ]; then
+            if [ -e "$path" ]; then
+                echo "  [OK]   $path"
+            else
+                echo "  [FAIL] $path -> BROKEN SYMLINK"
+                errors=$((errors + 1))
+            fi
+        elif [ -e "$path" ]; then
+            echo "  [OK]   $path (regular)"
+        else
+            echo "  [WARN] $path - not installed"
+            warnings=$((warnings + 1))
+        fi
+    }
+    
+    echo ">> Core Applications"
+    check_bin kitty
+    check_bin thunar
+    check_bin fish
+    check_bin fuzzel
+    check_bin micro
+    check_bin firefox
+    echo ""
+    
+    echo ">> System Tools"
+    check_bin yay
+    check_bin git
+    check_bin curl
+    check_bin wget
+    check_bin grim
+    check_bin slurp
+    check_bin wl-copy
+    check_bin notify-send
+    echo ""
+    
+    echo ">> Compositor"
+    check_bin Hyprland
+    echo ""
+    
+    echo ">> Config Status"
+    check_symlink "kitty"
+    check_symlink "fish"
+    check_symlink "hypr"
+    check_symlink "shell"
+    echo ""
+    
+    echo ">> Hardcode Detection"
+    local hypr_conf="$CONFIG_DIR/hypr/hyprland.conf"
+    if [ -f "$hypr_conf" ]; then
+        if grep -qE "exec,\s*(kitty|alacritty|foot|thunar|firefox)[^/]" "$hypr_conf" 2>/dev/null; then
+            echo "  [WARN] Hardcoded apps found in hyprland.conf"
+            echo "         Use services instead: core/services/terminal.sh"
+            warnings=$((warnings + 1))
+        else
+            echo "  [OK]   No hardcoded apps in hyprland.conf"
+        fi
+    else
+        echo "  [SKIP] hyprland.conf not found"
+    fi
+    echo ""
+    
+    echo ">> Framework Integrity"
+    if [ -d "$SHULKER_ROOT/core" ]; then
+        echo "  [OK]   core/ exists"
+    else
+        echo "  [FAIL] core/ missing"
+        errors=$((errors + 1))
+    fi
+    
+    if [ -f "$SHULKER_ROOT/core/recovery/panic-mode.sh" ]; then
+        echo "  [OK]   Recovery system available"
+    else
+        echo "  [WARN] Recovery system not installed"
+        warnings=$((warnings + 1))
+    fi
+    
+    if [ -f "$REGISTRY_FILE" ]; then
+        echo "  [OK]   User registry exists"
+    else
+        echo "  [WARN] User registry not created (using defaults)"
+        warnings=$((warnings + 1))
+    fi
+    echo ""
+    
+    echo "============================================"
+    if [ $errors -eq 0 ] && [ $warnings -eq 0 ]; then
+        echo "🎉 All systems operational!"
+        return 0
+    elif [ $errors -eq 0 ]; then
+        echo "⚠️  $warnings warning(s), but system is functional."
+        return 0
+    else
+        echo "❌ $errors error(s), $warnings warning(s)"
+        echo "   Run 'shellctl panic' if compositor is broken."
+        echo "   Run installer with --repair to fix issues."
+        return 1
+    fi
+}
+
+# ============================================
+# PANIC MODE
+# ============================================
+
+cmd_panic() {
+    local panic_script="$SHULKER_ROOT/core/recovery/panic-mode.sh"
+    if [ -f "$panic_script" ]; then
+        echo "🚨 Initiating PANIC MODE..."
+        exec "$panic_script"
+    else
+        echo "❌ Panic mode script not found at: $panic_script"
+        echo "   Your Shulker installation may be incomplete."
+        exit 1
+    fi
+}
+
+# ============================================
+# SNAPSHOTS
+# ============================================
+
+cmd_snapshot() {
+    local name="$1"
+    if [ -z "$name" ]; then
+        echo "Usage: shellctl snapshot <name>"
+        echo "Example: shellctl snapshot before-experiment"
+        return 1
+    fi
+    
+    local timestamp=$(date +%Y%m%d_%H%M%S)
+    local snapshot_dir="$SNAPSHOTS_DIR/${name}_${timestamp}"
+    
+    mkdir -p "$snapshot_dir"
+    
+    echo "📸 Creating snapshot: $name"
+    
+    # Save registry
+    if [ -f "$REGISTRY_FILE" ]; then
+        cp "$REGISTRY_FILE" "$snapshot_dir/apps.conf"
+        echo "  ✓ Registry saved"
+    fi
+    
+    # Save hypr config
+    if [ -d "$CONFIG_DIR/hypr" ]; then
+        cp -r "$CONFIG_DIR/hypr" "$snapshot_dir/hypr"
+        echo "  ✓ Hyprland config saved"
+    fi
+    
+    # Save kitty config
+    if [ -d "$CONFIG_DIR/kitty" ]; then
+        cp -r "$CONFIG_DIR/kitty" "$snapshot_dir/kitty"
+        echo "  ✓ Kitty config saved"
+    fi
+    
+    # Save fish config
+    if [ -d "$CONFIG_DIR/fish" ]; then
+        cp -r "$CONFIG_DIR/fish" "$snapshot_dir/fish"
+        echo "  ✓ Fish config saved"
+    fi
+    
+    # Create manifest
+    cat > "$snapshot_dir/manifest.json" << EOF
+{
+    "name": "$name",
+    "timestamp": "$timestamp",
+    "date": "$(date -Iseconds)",
+    "mode": "$(get_registry_val mode stable)",
+    "shulker_version": "$(cat "$SHULKER_ROOT/VERSION" 2>/dev/null || echo "unknown")"
+}
+EOF
+    echo "  ✓ Manifest created"
+    
+    echo ""
+    echo "✅ Snapshot saved to: $snapshot_dir"
+    echo "   Restore with: shellctl restore $name"
+}
+
+cmd_restore() {
+    local name="$1"
+    if [ -z "$name" ]; then
+        echo "Usage: shellctl restore <name>"
+        echo "Run 'shellctl snapshots' to list available snapshots."
+        return 1
+    fi
+    
+    # Find the snapshot (match by prefix)
+    local snapshot_dir=$(find "$SNAPSHOTS_DIR" -maxdepth 1 -type d -name "${name}*" 2>/dev/null | head -1)
+    
+    if [ -z "$snapshot_dir" ] || [ ! -d "$snapshot_dir" ]; then
+        echo "❌ Snapshot '$name' not found."
+        echo "   Run 'shellctl snapshots' to list available."
+        return 1
+    fi
+    
+    echo "🔄 Restoring snapshot: $(basename "$snapshot_dir")"
+    echo ""
+    echo "⚠️  This will overwrite your current configs."
+    read -p "Continue? [y/N] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        echo "Cancelled."
+        return 0
+    fi
+    
+    # Restore registry
+    if [ -f "$snapshot_dir/apps.conf" ]; then
+        cp "$snapshot_dir/apps.conf" "$REGISTRY_FILE"
+        echo "  ✓ Registry restored"
+    fi
+    
+    # Restore hypr
+    if [ -d "$snapshot_dir/hypr" ]; then
+        rm -rf "$CONFIG_DIR/hypr"
+        cp -r "$snapshot_dir/hypr" "$CONFIG_DIR/hypr"
+        echo "  ✓ Hyprland config restored"
+    fi
+    
+    # Restore kitty
+    if [ -d "$snapshot_dir/kitty" ]; then
+        rm -rf "$CONFIG_DIR/kitty"
+        cp -r "$snapshot_dir/kitty" "$CONFIG_DIR/kitty"
+        echo "  ✓ Kitty config restored"
+    fi
+    
+    # Restore fish
+    if [ -d "$snapshot_dir/fish" ]; then
+        rm -rf "$CONFIG_DIR/fish"
+        cp -r "$snapshot_dir/fish" "$CONFIG_DIR/fish"
+        echo "  ✓ Fish config restored"
+    fi
+    
+    echo ""
+    echo "✅ Restore complete!"
+    echo "   Reload Hyprland: hyprctl reload"
+}
+
+cmd_snapshots() {
+    echo "📂 Available Snapshots"
+    echo "============================================"
+    
+    if [ ! -d "$SNAPSHOTS_DIR" ] || [ -z "$(ls -A "$SNAPSHOTS_DIR" 2>/dev/null)" ]; then
+        echo "No snapshots found."
+        echo "Create one with: shellctl snapshot <name>"
+        return 0
+    fi
+    
+    for dir in "$SNAPSHOTS_DIR"/*/; do
+        if [ -f "$dir/manifest.json" ]; then
+            local name=$(basename "$dir")
+            local date=$(grep '"date"' "$dir/manifest.json" 2>/dev/null | cut -d'"' -f4)
+            echo "  • $name"
+            echo "    Created: $date"
+        fi
+    done
+}
+
+# ============================================
+# EXPLAIN MODE (AI-Ready)
+# ============================================
+
+cmd_explain() {
+    local service="$1"
+    if [ -z "$service" ]; then
+        echo "Usage: shellctl explain <service>"
+        echo "Services: terminal, file_manager, launcher, browser, editor"
+        return 1
+    fi
+    
+    local current_val=$(get_registry_val "$service" "unknown")
+    local service_script="$SHULKER_ROOT/core/services/${service}.sh"
+    
+    echo ""
+    echo "🔍 Service: $service"
+    echo ""
+    echo "┌── Source ──────────────────────────────────────────┐"
+    echo "│ Registry Key:   $service"
+    printf "│ Current Value:  %-35s │\n" "$current_val"
+    echo "│ User Config:    ~/.config/shell/apps.conf         │"
+    echo "│ Default:        core/registry/apps.conf           │"
+    echo "└────────────────────────────────────────────────────┘"
+    echo ""
+    echo "┌── Execution ───────────────────────────────────────┐"
+    if [ -f "$service_script" ]; then
+        echo "│ Service Script: core/services/${service}.sh"
+        echo "│ Status:         ✓ Available"
+        if command -v "$current_val" >/dev/null 2>&1; then
+            echo "│ Binary:         ✓ Installed"
+        else
+            echo "│ Binary:         ✗ NOT FOUND"
+        fi
+    else
+        echo "│ Service Script: NOT FOUND"
+        echo "│ Status:         ✗ Missing"
+    fi
+    echo "│ Called By:      Hyprland keybind / shellctl       │"
+    echo "└────────────────────────────────────────────────────┘"
+    echo ""
+    echo "┌── How to Change ───────────────────────────────────┐"
+    echo "│ shellctl set $service <new_app>"
+    echo "│ Example: shellctl set $service alacritty"
+    echo "└────────────────────────────────────────────────────┘"
+    echo ""
+}
+
+# ============================================
+# MODE SWITCHING
+# ============================================
+
+cmd_mode() {
+    local new_mode="$1"
+    
+    if [ -z "$new_mode" ]; then
+        local current=$(get_registry_val "mode" "stable")
+        echo "Current mode: $current"
+        echo ""
+        echo "Usage: shellctl mode <stable|experimental>"
+        return 0
+    fi
+    
+    case "$new_mode" in
+        stable|experimental)
+            ensure_registry
+            if grep -q "^mode=" "$REGISTRY_FILE"; then
+                sed -i "s|^mode=.*|mode=$new_mode|" "$REGISTRY_FILE"
+            else
+                echo "mode=$new_mode" >> "$REGISTRY_FILE"
+            fi
+            echo "✅ Mode set to: $new_mode"
+            
+            if [ "$new_mode" = "experimental" ]; then
+                echo ""
+                echo "⚠️  EXPERIMENTAL MODE ENABLED"
+                echo "   Bleeding-edge features are now active."
+                echo "   Create a snapshot first: shellctl snapshot before-experimental"
+            fi
+            ;;
+        *)
+            echo "❌ Invalid mode. Use: stable | experimental"
+            return 1
+            ;;
+    esac
+}
+
+# ============================================
+# GET / SET
+# ============================================
+
+cmd_get() {
+    local key="$1"
+    if [ -z "$key" ]; then
+        echo "Usage: shellctl get <key>"
+        echo "Keys: terminal, file_manager, launcher, browser, editor, mode"
+        return 1
+    fi
+    get_registry_val "$key" "unknown"
+}
+
+cmd_set() {
+    local key="$1"
+    local val="$2"
+    if [ -z "$key" ] || [ -z "$val" ]; then
+        echo "Usage: shellctl set <key> <value>"
+        echo "Example: shellctl set terminal alacritty"
+        return 1
+    fi
+    
+    # Validate binary exists (for app keys)
+    case "$key" in
+        terminal|file_manager|launcher|browser|editor)
+            if ! command -v "$val" >/dev/null 2>&1; then
+                echo "⚠️  Warning: '$val' not found in PATH"
+                echo "   The setting will be saved, but the service may fail."
+                read -p "Continue anyway? [y/N] " -n 1 -r
+                echo
+                if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+                    echo "Cancelled."
+                    return 0
+                fi
+            fi
+            ;;
+    esac
+    
+    ensure_registry
+    
+    if grep -q "^$key=" "$REGISTRY_FILE"; then
+        sed -i "s|^$key=.*|$key=$val|" "$REGISTRY_FILE"
+    else
+        echo "$key=$val" >> "$REGISTRY_FILE"
+    fi
+    
+    echo "✅ Set $key = $val"
+}
+
+# ============================================
+# SERVICE LAUNCHER
+# ============================================
+
+cmd_service() {
+    local service="$1"
+    shift
+    local script="$SHULKER_ROOT/core/services/$service.sh"
+    if [ -f "$script" ]; then
+        exec "$script" "$@"
+    else
+        echo "❌ Service '$service' not found."
+        echo "   Available: terminal, filemanager, launcher, browser, editor"
+        exit 1
+    fi
+}
+
+# ============================================
+# VERSION
+# ============================================
+
+cmd_version() {
+    local version=$(cat "$SHULKER_ROOT/VERSION" 2>/dev/null || echo "unknown")
+    echo "Shulker Shell Framework v$version"
+    echo "Location: $SHULKER_ROOT"
+}
+
+# ============================================
+# HELP
+# ============================================
+
+cmd_help() {
+    cat << 'EOF'
+🟪 Shulker Shell Framework - CLI
+
+USAGE: shellctl <command> [args]
+
+CORE COMMANDS:
+  doctor              Check system health (deps, symlinks, hardcodes)
+  panic               Enter recovery mode (minimal Hyprland)
+  reload              Reload compositor
+  version             Show version and location
+
+CONFIGURATION:
+  get <key>           Get a registry value
+  set <key> <value>   Set a registry value
+  explain <service>   Explain how a service works
+  mode [stable|exp]   Switch between stable/experimental
+
+SNAPSHOTS:
+  snapshot <name>     Create a named snapshot
+  restore <name>      Restore from a snapshot
+  snapshots           List all snapshots
+
+LAUNCHERS:
+  terminal            Launch terminal (from registry)
+  filemanager         Launch file manager
+  launcher            Launch app launcher
+  browser             Launch browser
+  editor              Launch editor
+
+HELP:
+  help, --help, -h    Show this message
+
+EXAMPLES:
+  shellctl doctor
+  shellctl set terminal alacritty
+  shellctl snapshot before-experiment
+  shellctl panic
+EOF
+}
+
+# ============================================
+# DISPATCH
+# ============================================
+
+CMD="$1"
+shift 2>/dev/null || true
+
+case "$CMD" in
+    doctor)       cmd_doctor ;;
+    panic)        cmd_panic ;;
+    snapshot)     cmd_snapshot "$@" ;;
+    restore)      cmd_restore "$@" ;;
+    snapshots)    cmd_snapshots ;;
+    explain)      cmd_explain "$@" ;;
+    mode)         cmd_mode "$@" ;;
+    get)          cmd_get "$@" ;;
+    set)          cmd_set "$@" ;;
+    version|--version|-v)
+                  cmd_version ;;
+    terminal|filemanager|launcher|browser|editor)
+                  cmd_service "$CMD" "$@" ;;
+    reload)
+        echo "Reloading Hyprland..."
+        if command -v hyprctl >/dev/null 2>&1; then
+            hyprctl reload
+        else
+            echo "  hyprctl not available (not in Hyprland session?)"
+        fi
+        ;;
+    help|--help|-h)
+        cmd_help ;;
+    "")
+        cmd_help ;;
+    *)
+        echo "Unknown command: $CMD"
+        echo "Run 'shellctl help' for usage."
+        exit 1 ;;
+esac
