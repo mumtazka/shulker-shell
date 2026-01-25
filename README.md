@@ -43,16 +43,226 @@ Think of it like a Minecraft Shulker Box — a portable container that holds you
 
 ---
 
-## ✨ Features
+## ✨ Features & Shortcuts
 
-| Feature | Description |
-|---------|-------------|
-| 🚨 **Panic Mode** | One command to escape black screens |
-| 📸 **Snapshots** | Save and restore your config state |
-| 🔍 **Explain Mode** | Understand where any setting comes from |
-| 🩺 **Doctor** | Diagnose missing deps, broken symlinks |
-| 🔄 **Registry** | Switch apps without editing configs |
-| 🧪 **Modes** | Stable vs Experimental modes |
+### 🎮 Keyboard Shortcuts (Hyprland)
+
+All keyboard shortcuts use `Super` (Windows/Command key) as the main modifier.
+
+#### Application Launchers
+| Shortcut | Action | Service |
+|----------|--------|---------|
+| `Super + Q` | Open Terminal | Uses registry: `terminal` |
+| `Super + E` | Open File Manager | Uses registry: `file_manager` |
+| `Super + Space` | Open App Launcher | Uses registry: `launcher` |
+
+#### Window Management
+| Shortcut | Action |
+|----------|--------|
+| `Super + C` | Close active window |
+| `Super + M` | Exit Hyprland (logout) |
+| `Super + V` | Toggle floating mode |
+| `Super + F` | Toggle fullscreen |
+
+#### Focus Navigation
+| Shortcut | Action |
+|----------|--------|
+| `Super + Left` | Move focus left |
+| `Super + Right` | Move focus right |
+| `Super + Up` | Move focus up |
+| `Super + Down` | Move focus down |
+
+#### Workspace Management
+| Shortcut | Action |
+|----------|--------|
+| `Super + 1-5` | Switch to workspace 1-5 |
+| `Super + Shift + 1-5` | Move window to workspace 1-5 |
+
+---
+
+### 🛠️ Terminal Commands (shellctl)
+
+The `shellctl` command is the main CLI tool for managing Shulker Shell.
+
+#### System Health & Recovery
+| Command | Description | Example |
+|---------|-------------|---------|
+| `shellctl doctor` | Check system health, missing deps, broken symlinks | `shellctl doctor` |
+| `shellctl panic` | Enter recovery mode with minimal Hyprland config | `shellctl panic` |
+| `shellctl reload` | Reload Hyprland configuration | `shellctl reload` |
+| `shellctl version` | Show Shulker version and installation path | `shellctl version` |
+
+#### Configuration Management
+| Command | Description | Example |
+|---------|-------------|---------|
+| `shellctl get <key>` | Get value from registry | `shellctl get terminal` |
+| `shellctl set <key> <value>` | Set registry value | `shellctl set terminal alacritty` |
+| `shellctl explain <service>` | Show detailed info about how a service works | `shellctl explain terminal` |
+| `shellctl mode [stable\|experimental]` | Switch between stable/experimental modes | `shellctl mode experimental` |
+
+**Available Registry Keys:**
+- `terminal` - Terminal emulator (default: kitty)
+- `file_manager` - File manager (default: thunar)
+- `launcher` - Application launcher (default: fuzzel)
+- `browser` - Web browser (default: firefox)
+- `editor` - Text editor (default: micro)
+- `mode` - System mode (stable/experimental)
+
+#### Snapshot & Backup System
+| Command | Description | Example |
+|---------|-------------|---------|
+| `shellctl snapshot <name>` | Create named snapshot of current config | `shellctl snapshot before-experiment` |
+| `shellctl restore <name>` | Restore from a snapshot | `shellctl restore before-experiment` |
+| `shellctl snapshots` | List all available snapshots | `shellctl snapshots` |
+
+**What gets saved in snapshots:**
+- Registry file (`apps.conf`)
+- Hyprland configuration
+- Kitty configuration
+- Fish shell configuration
+- Metadata (timestamp, mode, version)
+
+#### Direct Service Launchers
+| Command | Description | Example |
+|---------|-------------|---------|
+| `shellctl terminal` | Launch terminal from registry | `shellctl terminal` |
+| `shellctl filemanager` | Launch file manager from registry | `shellctl filemanager` |
+| `shellctl launcher` | Launch application launcher | `shellctl launcher` |
+| `shellctl browser` | Launch web browser | `shellctl browser` |
+| `shellctl editor` | Launch text editor | `shellctl editor` |
+
+---
+
+### 🚨 Recovery Features
+
+#### Panic Mode
+**Trigger:** `shellctl panic` or from TTY (`Ctrl + Alt + F2`)
+
+**What it does:**
+- Loads a minimal, guaranteed-working Hyprland configuration
+- Bypasses all custom configs and services
+- Allows you to fix broken configurations
+- Provides basic window manager functionality
+
+**When to use:**
+- Black screen after login
+- Hyprland won't start
+- Keybindings are broken
+- Display/compositor issues
+
+#### Doctor Command
+**Trigger:** `shellctl doctor`
+
+**What it checks:**
+- ✓ Core applications (kitty, thunar, fish, fuzzel, micro, firefox)
+- ✓ System tools (yay, git, curl, wget, grim, slurp, wl-copy, notify-send)
+- ✓ Compositor (Hyprland)
+- ✓ Config symlinks and integrity
+- ✓ Hardcoded apps detection (anti-pattern warning)
+- ✓ Framework integrity
+- ✓ Registry status
+
+**Output:** Detailed report with warnings and errors, plus suggestions for fixes.
+
+---
+
+### 🔍 Explain Mode
+
+**Trigger:** `shellctl explain <service>`
+
+**Services available:** `terminal`, `file_manager`, `launcher`, `browser`, `editor`
+
+**What it shows:**
+- Current registry value
+- Configuration file locations
+- Service script path and status
+- Binary availability
+- How to change the setting
+- Call chain (where it's invoked from)
+
+**Example:**
+```bash
+shellctl explain terminal
+```
+
+**Output:**
+```
+🔍 Service: terminal
+
+┌── Source ──────────────────────────────────────────┐
+│ Registry Key:   terminal
+│ Current Value:  kitty
+│ User Config:    ~/.config/shell/apps.conf
+│ Default:        core/registry/apps.conf
+└────────────────────────────────────────────────────┘
+
+┌── Execution ───────────────────────────────────────┐
+│ Service Script: core/services/terminal.sh
+│ Status:         ✓ Available
+│ Binary:         ✓ Installed
+│ Called By:      Hyprland keybind / shellctl
+└────────────────────────────────────────────────────┘
+
+┌── How to Change ───────────────────────────────────┐
+│ shellctl set terminal <new_app>
+│ Example: shellctl set terminal alacritty
+└────────────────────────────────────────────────────┘
+```
+
+---
+
+### 🧪 Mode System
+
+**Modes:** `stable` (default) | `experimental`
+
+| Mode | Description | Use Case |
+|------|-------------|----------|
+| **stable** | Default mode, tested features only | Daily driver, production use |
+| **experimental** | Bleeding-edge features, unstable | Testing, development, experimentation |
+
+**Commands:**
+```bash
+# Check current mode
+shellctl mode
+
+# Switch to experimental
+shellctl mode experimental
+
+# Switch back to stable
+shellctl mode stable
+```
+
+**Best Practice:** Always create a snapshot before switching to experimental mode:
+```bash
+shellctl snapshot before-experimental
+shellctl mode experimental
+```
+
+---
+
+### 📦 Registry System
+
+The registry is a centralized configuration file that defines which applications to use for different services.
+
+**Location:** `~/.config/shell/apps.conf`  
+**Default:** `~/SHELL/core/registry/apps.conf`
+
+**How it works:**
+1. Hyprland keybinds call **service scripts**, not apps directly
+2. Service scripts read the **registry** to find which app to launch
+3. You can change apps **without editing any config files**
+
+**Example workflow:**
+```bash
+# Old way (editing multiple files)
+# - Edit hyprland.conf to change terminal
+# - Edit launcher configs
+# - Update multiple keybinds
+
+# New way (one command)
+shellctl set terminal alacritty
+# Press Super+Q → alacritty launches automatically
+```
 
 ---
 
